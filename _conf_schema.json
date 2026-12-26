@@ -3,7 +3,8 @@
     "type": "string",
     "description": "时区",
     "default": "Asia/Shanghai",
-    "hint": "祝福日期和每日发送时间都按此时区计算。"
+    "hint": "祝福日期和发送时间按此时区计算。也可以在「祝福管理」面板完成全部设置，两处共用同一份配置，任选一处保存即可。",
+    "obvious_hint": true
   },
   "trigger_time": {
     "type": "string",
@@ -28,7 +29,7 @@
     "items": {
       "type": "string"
     },
-    "hint": "每项填一个群会话 ID，可在群里用 /sid 查看。只填群号时默认使用 aiocqhttp。白名单留空时不会定时向群里发送祝福。"
+    "hint": "每项填一个群会话 ID，可在群里用 /sid 查看。只填群号时默认使用 aiocqhttp。留空时，白名单不群发，黑名单向全部已发现的群发送。"
   },
   "llm_provider_id": {
     "type": "string",
@@ -224,7 +225,7 @@
   },
   "allow_manual_trigger": {
     "type": "bool",
-    "description": "允许手动发送",
+    "description": "允许管理员手动发送",
     "default": true,
     "hint": "管理员可用 /festival-send 向当前或指定会话发送当天的祝福。此开关不影响 /festival-debug。"
   }

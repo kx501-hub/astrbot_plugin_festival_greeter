@@ -473,10 +473,11 @@ class FestivalGreetingPlugin(Star):
         targets = self._apply_group_filter(candidates, mode=mode, entries=entries)
         return list(dict.fromkeys(targets))
 
-    async def _refresh_known_groups(self) -> None:
+    async def _refresh_known_groups(self) -> bool:
         """Discover OneBot groups and retain groups observed on other platforms."""
         platforms = getattr(self.context.platform_manager, "platform_insts", [])
         discovered = []
+        refreshed = True
         for platform in platforms:
             metadata = platform.meta()
             if metadata.name != "aiocqhttp":
@@ -484,9 +485,11 @@ class FestivalGreetingPlugin(Star):
             try:
                 groups = await platform.get_client().call_action("get_group_list")
             except Exception as exc:  # noqa: BLE001
+                refreshed = False
                 logger.warning("获取 OneBot 群列表失败，使用已发现群列表: %s", exc)
                 continue
             if not isinstance(groups, list):
+                refreshed = False
                 continue
             for group in groups:
                 group_id = group.get("group_id") if isinstance(group, dict) else None
@@ -497,6 +500,7 @@ class FestivalGreetingPlugin(Star):
                     self._delivery_targets.append(session)
                 discovered.append(session)
         await self._state_store.add_known_groups(discovered)
+        return refreshed
 
     def _normalize_filter_entry(self, item: str) -> str:
         text = str(item).strip()

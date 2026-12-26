@@ -8,4 +8,4 @@ views:
   - name: settings
     target: plugin_page
     title: 祝福管理
-    description: 编辑生日和自定义节日，预览发送安排，查看发送记录。
+    description: 设置发送时间、群名单和人格，管理生日和节日，预览安排并查看记录。

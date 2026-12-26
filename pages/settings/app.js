@@ -1,6 +1,10 @@
 const $ = (id) => document.getElementById(id);
 const bridge = window.AstrBotPluginView ?? window.AstrBotPluginPage;
 const tabs = document.querySelectorAll("[data-view]");
+const preferences = $("preferences");
+const fields = preferences.elements;
+const lists = { group_filter_list: $("group-list"), fallback_messages: $("message-list") };
+const preferenceKeys = [...new Set(Array.from(fields, el => el.name).filter(Boolean)), ...Object.keys(lists)];
 const kinds = { birthdays: "生日", custom_holidays: "节日" };
 const defaults = {
   birthdays: {
@@ -15,6 +19,8 @@ const defaults = {
 };
 let settings, draft, baseline, busy = false, view = "birthdays", historyLoaded = false;
 let dirty = false;
+let previewDateEdited = false;
+let targets = [];
 const rows = new Map();
 
 function node(tag, text, className) {
@@ -79,13 +85,13 @@ function changed() {
   updateControls();
 }
 
-function dialog(title, description, confirmText, action) {
+function dialog(title, description, confirmText, action, destructive = true) {
   $("dialog-title").textContent = title;
   $("dialog-description").textContent = description;
   $("rule-details").replaceChildren();
   $("cancel").hidden = !action;
   $("confirm").textContent = confirmText;
-  $("confirm").classList.toggle("destructive", Boolean(action));
+  $("confirm").classList.toggle("destructive", Boolean(action) && destructive);
   $("confirm").onclick = () => {
     $("dialog").close();
     action?.();
@@ -94,20 +100,21 @@ function dialog(title, description, confirmText, action) {
 }
 $("cancel").onclick = $("close-dialog").onclick = () => $("dialog").close();
 
-$("rules").onclick = () => {
-  dialog("发送规则", "时间、人格、群名单和推送策略可在插件基础配置中修改。", "知道了");
+$("configure").onclick = () => document.querySelector('[data-view="preferences"]').click();
+$("rules").onclick = $("show-targets").onclick = () => {
+  dialog("发送规则", dirty ? "按当前草稿显示，保存后生效。" : "按已保存的设置显示。", "知道了");
   const box = $("rule-details");
   box.append(
-    node("p", settings.group_filter_mode === "blacklist"
-      ? "黑名单模式下，向已发现且不在黑名单中的群发送。"
-      : "白名单模式下，只向名单内的群发送。"),
+    node("p", draft.group_filter_mode === "blacklist"
+      ? "黑名单模式会排除名单内的群。以下是当前已发现且允许发送的群，定时发送前会更新群列表。"
+      : "白名单模式只向名单里的群发送。"),
     node("p", "单独指定的群也受群名单限制。私聊生日只发给指定成员。"),
-    node("p", settings.holiday_repeat_mode === "every-day"
+    node("p", draft.holiday_repeat_mode === "every-day"
       ? "多日节日在节日期间每天发送。" : "多日节日只在首日发送。"),
-    node("h3", "按群名单发送的目标群（" + settings.targets.length + "）"),
+    node("h3", "按群名单发送的目标群（" + targets.length + "）"),
   );
   const targetList = node("ul");
-  for (const target of settings.targets) targetList.append(node("li", target));
+  for (const target of targets) targetList.append(node("li", target));
   box.append(targetList);
 };
 
@@ -127,7 +134,7 @@ function normalize(data) {
       name: holidays[i * 2 + 1],
     }));
   }
-  const result = {};
+  const result = Object.fromEntries(preferenceKeys.map(key => [key, structuredClone(data[key])]));
   for (const [kind, values] of Object.entries({birthdays: data.birthdays, custom_holidays: holidays})) {
     result[kind] = values.map((item, index) => {
       // Existing entries without a date need a selection before they can be saved.
@@ -148,6 +155,159 @@ function normalize(data) {
   return result;
 }
 
+function updateTargets() {
+  const black = draft.group_filter_mode === "blacklist";
+  const entries = new Set(draft.group_filter_list.map(id => id.trim()).filter(Boolean));
+  if (black) {
+    targets = settings.known_groups.filter(id => !entries.has(id) && !entries.has(id.split(":").pop()));
+  } else {
+    const sessions = Array.from(entries, id => id.includes(":") ? id : "aiocqhttp:GroupMessage:" + id);
+    targets = [...new Set(sessions.filter(id => /^[^:]+:GroupMessage:.+$/.test(id)))];
+  }
+  $("groups").textContent = (black ? "黑名单" : "白名单") + " · " + targets.length + " 个目标群";
+  $("show-targets").textContent = "查看目标群（" + targets.length + "）";
+  $("group-count").textContent = entries.size;
+  $("group-hint").textContent = black
+    ? "下列群不会收到定时祝福。留空时会发给所有已发现的群，定时发送前会更新群列表。"
+    : "只向下列群发送定时祝福。名单留空时不向群聊发送。";
+  $("group-hint").classList.toggle("caution", black);
+  $("no-groups").hidden = targets.length > 0 || view === "preferences";
+  $("no-groups").textContent = black
+    ? "当前没有可群发的已发现群。请检查黑名单和机器人加入的群。私聊生日不受影响。"
+    : "白名单中还没有可发送的群。请在「设置」里添加群，私聊生日不受影响。";
+  $("sessions").replaceChildren(...targets.map(id => new Option(id, id)));
+  const platforms = new Set([...settings.platforms, ...targets.map(id => id.split(":")[0])]);
+  $("platforms").replaceChildren(...Array.from(platforms, id => new Option(id, id)));
+}
+
+function updateSchedule() {
+  $("trigger").textContent = draft.trigger_time || "--:--";
+  $("timezone").textContent = draft.timezone.trim() || "待选时区";
+  $("persona").textContent = "人格 · " + draft.persona_id;
+  const missing = [];
+  if (!settings.personas.includes(draft.persona_id)) missing.push("所选人格不可用，将使用备用文案");
+  if (draft.llm_provider_id && !settings.providers.includes(draft.llm_provider_id)) {
+    missing.push("所选模型不可用，将使用会话默认模型");
+  }
+  $("generation-hint").classList.toggle("caution", !!missing.length);
+  $("generation-hint").textContent = missing.length
+    ? missing.join("。") + "。"
+    : "生日和节日共用所选人格。人格和模型来自 AstrBot。";
+}
+
+$("refresh-groups").onclick = () => run("刷新群列表", async () => {
+  const notice = $("discovery");
+  notice.hidden = false;
+  notice.textContent = "正在获取机器人加入的群…";
+  try {
+    const result = await bridge.apiPost("groups/refresh", {});
+    settings.known_groups = result.known_groups;
+    $("known-groups").replaceChildren(...settings.known_groups.map(id => new Option(id, id)));
+    updateTargets();
+    $("preview-result").replaceChildren();
+    notice.classList.toggle("caution", !result.refreshed);
+    notice.textContent = (result.refreshed ? "已更新可选群。" : "部分群列表获取失败，已保留之前的记录。") +
+      "目前已发现 " + settings.known_groups.length + " 个群。";
+  } catch (error) {
+    notice.hidden = true;
+    throw error;
+  }
+});
+
+function renderSettingList(key) {
+  const list = lists[key];
+  const isGroup = key === "group_filter_list";
+  const label = isGroup ? "群" : "备用文案";
+  list.replaceChildren();
+  draft[key].forEach((value, index) => {
+    const row = node("div");
+    const input = node(isGroup ? "input" : "textarea");
+    input.value = value;
+    input.placeholder = isGroup ? "选择群或填写群会话 ID" : "填写一条备用祝福";
+    input.setAttribute("aria-label", label + " " + (index + 1));
+    const summary = node("small", null, "session-label");
+    const showGroup = () => {
+      const parts = input.value.trim().split(":GroupMessage:");
+      summary.textContent = parts.length === 2 && parts[0] && parts[1] ? parts[0] + " · 群 " + parts[1] : "";
+      input.title = input.value;
+    };
+    if (isGroup) {
+      input.setAttribute("list", "known-groups");
+      showGroup();
+    } else input.rows = 2;
+    input.oninput = () => {
+      draft[key][index] = input.value;
+      input.setCustomValidity("");
+      if (isGroup) {
+        showGroup();
+        updateTargets();
+      }
+      changed();
+    };
+    const remove = node("button", null, "icon-button danger");
+    remove.type = "button";
+    remove.title = "移除" + label + " " + (index + 1);
+    remove.setAttribute("aria-label", remove.title);
+    remove.append(icon("trash"));
+    remove.onclick = () => {
+      draft[key].splice(index, 1);
+      renderSettingList(key);
+      if (isGroup) updateTargets();
+      changed();
+      (list.children[index]?.firstElementChild || $(isGroup ? "add-group" : "add-message")).focus();
+    };
+    row.append(input, remove);
+    if (isGroup) row.append(summary);
+    list.append(row);
+  });
+}
+
+for (const [key, list] of Object.entries(lists)) {
+  $(key === "group_filter_list" ? "add-group" : "add-message").onclick = () => {
+    draft[key].push("");
+    renderSettingList(key);
+    list.lastElementChild.firstElementChild.focus();
+    changed();
+  };
+}
+
+function fillPreferences() {
+  for (const [key, options] of [["persona_id", settings.personas], ["llm_provider_id", settings.providers]]) {
+    const select = fields[key];
+    select.replaceChildren();
+    if (key === "llm_provider_id") select.add(new Option("跟随目标会话", ""));
+    for (const id of options) select.add(new Option(id, id));
+    if (draft[key] && !options.includes(draft[key])) select.add(new Option(draft[key] + "（不可用）", draft[key]));
+  }
+  for (const key of preferenceKeys) {
+    if (lists[key]) renderSettingList(key);
+    else if (fields[key].type === "checkbox") fields[key].checked = draft[key];
+    else fields[key].value = draft[key];
+  }
+  fields.timezone.setCustomValidity("");
+  $("refresh-groups").hidden = !settings.can_discover_groups;
+  $("discovery").hidden = true;
+  $("known-groups").replaceChildren(...settings.known_groups.map(id => new Option(id, id)));
+  updateTargets();
+  updateSchedule();
+}
+
+const zones = new Set(["Asia/Shanghai", "Asia/Hong_Kong", "Asia/Taipei", "UTC",
+  ...(Intl.supportedValuesOf?.("timeZone") ?? [])]);
+$("timezones").replaceChildren(...Array.from(zones, id => new Option(id, id)));
+preferences.onsubmit = event => event.preventDefault();
+preferences.oninput = event => {
+  const field = event.target;
+  if (!field.name) return;
+  field.setCustomValidity("");
+  if (field.type === "checkbox") draft[field.name] = field.checked;
+  else if (field.type === "number") draft[field.name] = field.value === "" ? null : Number(field.value);
+  else draft[field.name] = field.value;
+  if (field.name === "group_filter_mode") updateTargets();
+  else updateSchedule();
+  changed();
+};
+
 async function load() {
   if (!bridge) throw new Error("请从 AstrBot 的「祝福管理」入口打开此页。");
   await bridge.ready();
@@ -160,18 +320,8 @@ async function load() {
   dirty = false;
   historyLoaded = false;
   $("workspace").hidden = false;
-  $("trigger").textContent = settings.trigger_time;
-  $("timezone").textContent = settings.timezone;
-  $("persona").textContent = "人格 · " + settings.persona;
-  const black = settings.group_filter_mode === "blacklist";
-  $("groups").textContent = (black ? "黑名单" : "白名单") + " · " + settings.targets.length + " 个目标群";
-  $("no-groups").hidden = settings.targets.length > 0;
-  $("no-groups").textContent = black
-    ? "暂未发现可群发的群。请检查黑名单和机器人加入的群。私聊生日不受影响。"
-    : "白名单为空，群聊不会收到定时祝福。可在插件基础配置中添加群。";
-  $("sessions").replaceChildren(...settings.targets.map((id) => new Option(id, id)));
-  const platforms = new Set(settings.targets.map((id) => id.split(":")[0]));
-  $("platforms").replaceChildren(...Array.from(platforms, (id) => new Option(id, id)));
+  fillPreferences();
+  previewDateEdited = false;
   $("start").value = settings.today;
   $("preview-result").replaceChildren();
   $("history-result").replaceChildren();
@@ -182,7 +332,7 @@ async function load() {
 $("reload").onclick = () => {
   const reload = () => run("读取配置", load);
   if (!dirty) return reload();
-  dialog("放弃未保存的修改？", "重新载入后，生日和节日都会恢复为上次保存的内容。", "放弃并重载", reload);
+  dialog("放弃未保存的修改？", "重新载入后，设置、生日和节日都会恢复为上次保存的内容。", "放弃并重载", reload);
 };
 
 function selectView(next) {
@@ -192,8 +342,21 @@ function selectView(next) {
     else tab.removeAttribute("aria-current");
   }
   $("entries").hidden = !kinds[view];
+  preferences.hidden = view !== "preferences";
+  $("configure").hidden = !preferences.hidden;
+  $("no-groups").hidden = !preferences.hidden || targets.length > 0;
   $("preview").hidden = view !== "preview";
   $("history").hidden = view !== "history";
+  if (view === "preview" && !previewDateEdited) {
+    $("start").value = settings.today;
+    if (draft.timezone !== settings.timezone) {
+      try {
+        $("start").value = new Intl.DateTimeFormat("sv-SE", {timeZone: draft.timezone.trim()}).format(new Date());
+      } catch {
+        // The plugin validates time zone names against its own time zone database.
+      }
+    }
+  }
   if (kinds[view]) {
     const birthday = view === "birthdays";
     $("add").querySelector("span").textContent = "添加" + kinds[view];
@@ -428,7 +591,7 @@ function edit(item, focusKey, errorText) {
     } else if (lunar) {
       note.textContent = item.leap_month ? "没有对应闰月的年份会跳过。" : "按农历日期发送，同名闰月不会重复发送。";
     } else if (!birthday && item.length_days > 1) {
-      note.textContent = settings.holiday_repeat_mode === "every-day"
+      note.textContent = draft.holiday_repeat_mode === "every-day"
         ? "包含开始当天，节日期间每天发送。" : "包含开始当天，当前设置只在首日发送。";
     } else {
       note.textContent = item.month === 2 && item.day === 29 ? "公历 2 月 29 日只在闰年生效。" : "";
@@ -507,6 +670,21 @@ function edit(item, focusKey, errorText) {
 }
 
 function validateDraft() {
+  const groupInputs = lists.group_filter_list.querySelectorAll("input");
+  for (const input of groupInputs) {
+    const value = input.value.trim();
+    const invalid = value.includes(":") && !/^[^:]+:GroupMessage:.+$/.test(value);
+    input.setCustomValidity(invalid ? "请填写群号或完整群会话 ID，不能填写私聊会话。" : "");
+  }
+  fields.timezone.setCustomValidity(fields.timezone.value.trim() ? "" : "请选择或填写时区。");
+  const invalid = preferences.querySelector(":invalid");
+  if (invalid) {
+    selectView("preferences");
+    if (invalid.closest("details")) $("advanced").open = true;
+    invalid.scrollIntoView({block: "center"});
+    invalid.reportValidity();
+    return false;
+  }
   for (const kind of Object.keys(kinds)) {
     for (const item of draft[kind]) {
       const problem = issue(item, kind);
@@ -520,17 +698,42 @@ function validateDraft() {
   return true;
 }
 
+function cleanedDraft() {
+  return {
+    ...draft, timezone: draft.timezone.trim(),
+    group_filter_list: [...new Set(draft.group_filter_list.map(value => value.trim()).filter(Boolean))],
+    fallback_messages: draft.fallback_messages.map(value => value.trim()).filter(Boolean),
+  };
+}
+
 $("save").onclick = () => {
   if (!dirty || !validateDraft()) return;
-  run("保存", async () => {
-    const result = await bridge.apiPost("settings/save", {...draft, revision: settings.revision});
-    settings.revision = result.revision;
+  const payload = cleanedDraft();
+  const save = () => run("保存", async () => {
+    const result = await bridge.apiPost("settings/save", {...payload, revision: settings.revision});
+    settings = {...settings, ...structuredClone(payload), ...result};
+    draft = payload;
+    fillPreferences();
     baseline = JSON.stringify(draft);
     dirty = false;
     historyLoaded = false;
     $("save").querySelector("span").textContent = "已保存";
     $("save").classList.add("saved");
+    if (view === "history") {
+      try {
+        await loadHistory();
+      } catch {
+        return "设置已保存。发送记录暂时无法更新，请点「刷新记录」重试。";
+      }
+    }
   });
+  const switching = settings.group_filter_mode !== "blacklist";
+  const clearing = settings.group_filter_list.length && !payload.group_filter_list.length;
+  if (draft.group_filter_mode === "blacklist" && (switching || clearing)) {
+    dialog(switching ? "确认启用黑名单？" : "确认清空黑名单？",
+      (payload.group_filter_list.length ? "名单里的群会被排除，其余已发现的群都会收到定时祝福。" : "所有已发现的群都会收到定时祝福。") +
+      "当前有 " + targets.length + " 个目标群，之后新发现的群也会收到。", "确认保存", save, false);
+  } else save();
 };
 
 function renderPage(container, items, buildRow) {
@@ -564,7 +767,8 @@ function resultRow(type, title, date, target) {
   return details;
 }
 
-$("preview-form").oninput = () => {
+$("preview-form").oninput = (event) => {
+  if (event.target.id === "start") previewDateEdited = true;
   $("preview-result").replaceChildren();
   status();
 };
@@ -573,7 +777,7 @@ $("preview-form").onsubmit = (event) => {
   if (!validateDraft()) return;
   run("生成预览", async () => {
     const result = await bridge.apiPost("preview", {
-      settings: draft, start: $("start").value, days: Number($("days").value),
+      settings: cleanedDraft(), start: $("start").value, days: Number($("days").value),
     });
     const box = $("preview-result");
     if (!result.items.length) {
@@ -597,7 +801,7 @@ $("preview-form").onsubmit = (event) => {
       if (targets.length) {
         content.append(node("pre", targets.join("\n"), "targets"));
       } else if (item.target_session) {
-        content.append(node("p", item.target_session + " " + (settings.group_filter_mode === "blacklist" ? "在黑名单中。" : "不在白名单中。")));
+        content.append(node("p", item.target_session + " " + (draft.group_filter_mode === "blacklist" ? "在黑名单中。" : "不在白名单中。")));
       } else {
         content.append(node("p", $("no-groups").textContent));
       }

@@ -21,6 +21,7 @@
     <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-13 5 3 3 5-5"/></symbol>
     <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.5 7M3 5v6h6m3-4v5l3 2"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h5m5 0h6M4 17h9m5 0h2"/><circle cx="11" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></symbol>
     <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 7 0 0 1 16 0"/></symbol>
     <symbol id="i-group" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20a7 6 0 1 1 14 0M16 5a3.5 3.5 0 0 1 0 6.8M22 20a6 6 0 0 0-4-5.6"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
@@ -50,12 +51,12 @@
         <div class="schedule-body">
           <div class="schedule-title">
             <h2>每日 <time id="trigger"></time> 发送祝福</h2>
-            <button id="rules" class="text-button" aria-haspopup="dialog">查看规则 <svg class="icon right" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+            <button id="configure" class="text-button">修改设置 <svg class="icon right" aria-hidden="true"><use href="#i-chevron"/></svg></button>
           </div>
           <div class="facts">
             <span><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span id="timezone"></span></span>
             <span><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg><span id="persona"></span></span>
-            <span><svg class="icon" aria-hidden="true"><use href="#i-group"/></svg><span id="groups"></span></span>
+            <button id="rules" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-group"/></svg><span id="groups"></span><svg class="icon right" aria-hidden="true"><use href="#i-chevron"/></svg></button>
           </div>
         </div>
         <img src="./letter.svg" alt="" width="290" height="118">
@@ -67,7 +68,71 @@
         <button data-view="custom_holidays"><svg class="icon" aria-hidden="true"><use href="#i-gift"/></svg>自定义节日<span id="holiday-count" class="count"></span></button>
         <button data-view="preview"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>发送预览</button>
         <button data-view="history"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>发送记录</button>
+        <button data-view="preferences"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>设置</button>
       </nav>
+
+      <form id="preferences" aria-label="祝福设置" autocomplete="off" novalidate hidden>
+        <section class="panel preference">
+          <h2><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>定时发送</h2>
+          <div class="fields schedule-fields">
+            <label>每日发送时间<input name="trigger_time" type="time" required></label>
+            <label>时区<input name="timezone" list="timezones" required placeholder="Asia/Shanghai" spellcheck="false"></label>
+            <label>多日节日
+              <select name="holiday_repeat_mode">
+                <option value="first-day">仅首日发送</option>
+                <option value="every-day">节日期间每天发送</option>
+              </select>
+            </label>
+          </div>
+        </section>
+        <section class="panel preference">
+          <div class="preference-title">
+            <h2><svg class="icon" aria-hidden="true"><use href="#i-group"/></svg>群名单<span id="group-count" class="count"></span></h2>
+            <div class="mode" role="radiogroup" aria-label="群名单模式">
+              <label><input type="radio" name="group_filter_mode" value="whitelist">白名单</label>
+              <label><input type="radio" name="group_filter_mode" value="blacklist">黑名单</label>
+            </div>
+          </div>
+          <p id="group-hint"></p>
+          <div id="group-list" class="editable-list"></div>
+          <div class="list-actions">
+            <button type="button" id="add-group" class="secondary"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加群</button>
+            <button type="button" id="refresh-groups" class="text-button" title="刷新可选群列表" aria-label="刷新可选群列表"><svg class="icon" aria-hidden="true"><use href="#i-reload"/></svg><span>刷新群列表</span></button>
+            <button type="button" id="show-targets" class="text-button" aria-haspopup="dialog">查看目标群</button>
+          </div>
+          <p id="discovery" role="status" hidden></p>
+          <p class="help">在群里发送 /sid 可查看完整会话 ID。只填群号时默认使用 aiocqhttp。私聊生日不受群名单限制。</p>
+        </section>
+        <section class="panel preference">
+          <h2><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>祝福生成</h2>
+          <div class="fields">
+            <label>祝福人格<select name="persona_id" required></select></label>
+            <label>祝福生成模型<select name="llm_provider_id"></select></label>
+          </div>
+          <p class="help" id="generation-hint"></p>
+        </section>
+        <details class="panel preference" id="advanced">
+          <summary>
+            <h2><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>更多设置</h2>
+            <span>重试、备用文案和管理员指令</span>
+            <svg class="icon arrow" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </summary>
+          <div class="fields advanced-fields">
+            <label>生成失败重试次数
+              <input name="max_generation_retries" type="number" min="0" step="1" required>
+              <small>填 0 表示失败后直接使用备用文案。</small>
+            </label>
+            <div>
+              <label class="check"><input name="allow_manual_trigger" type="checkbox">允许管理员手动发送</label>
+              <p class="help">只控制 /festival-send，不影响 /festival-debug。</p>
+            </div>
+          </div>
+          <h3>备用文案</h3>
+          <p class="help">生成失败时随机使用一条，留空时用内置文案。可用 {holiday}、{date} 和 {year} 代入名称、日期和年份。</p>
+          <div id="message-list" class="editable-list"></div>
+          <button type="button" id="add-message" class="secondary"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加备用文案</button>
+        </details>
+      </form>
 
       <section id="entries" class="panel" aria-label="编辑祝福">
         <div class="toolbar">
@@ -112,6 +177,8 @@
 
   <datalist id="sessions"></datalist>
   <datalist id="platforms"></datalist>
+  <datalist id="timezones"></datalist>
+  <datalist id="known-groups"></datalist>
 
   <template id="editor">
     <form class="editor" autocomplete="off" novalidate>

@@ -1,5 +1,6 @@
 """Shared greeting settings and calendar management inside AstrBot Pages."""
 
+import asyncio
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 import hashlib
@@ -217,6 +218,7 @@ class FestivalPageAPI:
         for route, handler, method in (
             ("settings", self.settings, "GET"),
             ("settings/save", self.save, "POST"),
+            ("groups/refresh", self.refresh_groups, "POST"),
             ("preview", self.preview, "POST"),
             ("history", self.history, "GET"),
         ):
@@ -251,6 +253,7 @@ class FestivalPageAPI:
                 providers.append(provider.meta().id)
             except (AttributeError, KeyError, ValueError):
                 logger.warning("Skipping a provider with unavailable metadata")
+        platforms = [p.meta() for p in context.platform_manager.platform_insts]
         return json_response(
             {
                 **document,
@@ -269,11 +272,29 @@ class FestivalPageAPI:
                 "fallback_messages": self.plugin._fallback_messages,
                 "personas": list(dict.fromkeys(["default", *personas])),
                 "providers": providers,
-                "platforms": [
-                    p.meta().id for p in context.platform_manager.platform_insts
-                ],
+                "platforms": [p.id for p in platforms],
+                "can_discover_groups": any(p.name == "aiocqhttp" for p in platforms),
                 "known_groups": list(self.plugin._delivery_targets),
                 "targets": self.plugin._get_unbound_targets(),
+            }
+        )
+
+    async def refresh_groups(self):
+        """Refresh OneBot group suggestions on explicit request.
+
+        Returns:
+            Known group sessions, including cached ones if discovery failed.
+        """
+        try:
+            refreshed = await asyncio.wait_for(
+                self.plugin._refresh_known_groups(), timeout=10
+            )
+        except asyncio.TimeoutError:
+            refreshed = False
+        return json_response(
+            {
+                "refreshed": refreshed,
+                "known_groups": list(self.plugin._delivery_targets),
             }
         )
 
@@ -321,6 +342,7 @@ class FestivalPageAPI:
                 "saved": True,
                 "revision": revision(self.document()),
                 "today": self.plugin._now().date().isoformat(),
+                "known_groups": list(self.plugin._delivery_targets),
                 "targets": self.plugin._get_unbound_targets(),
             }
         )
