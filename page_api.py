@@ -1,15 +1,32 @@
-"""Birthday/holiday management inside AstrBot Pages."""
+"""Shared greeting settings and calendar management inside AstrBot Pages."""
 
 from copy import deepcopy
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import hashlib
 import json
+import re
+from string import Formatter
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from astrbot.api import logger
 from astrbot.api.web import error_response, json_response, request
 
 from .holidays import HolidayCalendar
 from .message_builder import build_prompt
+
+
+SETTING_KEYS = (
+    "trigger_time",
+    "timezone",
+    "holiday_repeat_mode",
+    "group_filter_mode",
+    "group_filter_list",
+    "persona_id",
+    "llm_provider_id",
+    "max_generation_retries",
+    "fallback_messages",
+    "allow_manual_trigger",
+)
 
 
 def revision(document):
@@ -113,7 +130,72 @@ def validate_document(body):
             raise ValueError("闰月选项必须为布尔值")
         if not isinstance(item.get("extra_info", ""), str):
             raise ValueError("附加信息必须是文本")
-    return deepcopy({"custom_holidays": holidays, "birthdays": birthdays})
+    return {
+        "custom_holidays": deepcopy(holidays),
+        "birthdays": deepcopy(birthdays),
+        **_validate_settings(body),
+    }
+
+
+def _validate_settings(body: dict) -> dict:
+    document = {}
+    for key in SETTING_KEYS:
+        # Clients that only edit calendar entries leave the other settings intact.
+        if key not in body:
+            continue
+        value = body[key]
+        if key in ("group_filter_list", "fallback_messages"):
+            if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
+                raise ValueError("群名单和备用文案需要逐条填写")
+            value = [v.strip() for v in value if v.strip()]
+        elif key == "max_generation_retries":
+            if type(value) is not int or value < 0:
+                raise ValueError("生成失败重试次数必须是非负整数")
+        elif key == "allow_manual_trigger":
+            if not isinstance(value, bool):
+                raise ValueError("请确认是否允许手动发送")
+        elif isinstance(value, str):
+            value = value.strip()
+        else:
+            raise ValueError("发送时间、时区、名单模式、推送策略、人格和模型需要使用文本")
+        document[key] = value
+    if "timezone" in document:
+        try:
+            ZoneInfo(document["timezone"])
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError("请填写有效时区，例如 Asia/Shanghai") from exc
+    if "trigger_time" in document and not re.fullmatch(
+        r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", document["trigger_time"]
+    ):
+        raise ValueError("请使用 24 小时制填写每日发送时间，例如 08:00")
+    if document.get("group_filter_mode", "whitelist") not in ("whitelist", "blacklist"):
+        raise ValueError("请选择白名单或黑名单")
+    if document.get("holiday_repeat_mode", "first-day") not in (
+        "first-day",
+        "every-day",
+    ):
+        raise ValueError("请选择多日节日的发送频率")
+    if document.get("persona_id") == "":
+        raise ValueError("请选择祝福人格")
+    for index, entry in enumerate(document.get("group_filter_list", []), 1):
+        if ":" in entry and not re.fullmatch(r"[^:]+:GroupMessage:.+", entry):
+            raise ValueError(f"群名单第 {index} 项请填写群号或完整群会话 ID")
+    if "group_filter_list" in document:
+        document["group_filter_list"] = list(
+            dict.fromkeys(document["group_filter_list"])
+        )
+    for index, message in enumerate(document.get("fallback_messages", []), 1):
+        try:
+            for _, field, spec, conversion in Formatter().parse(message):
+                if field is not None and (
+                    field not in ("holiday", "date", "year") or spec or conversion
+                ):
+                    raise ValueError("Unsupported template field")
+        except ValueError as exc:
+            raise ValueError(
+                f"第 {index} 条备用文案的占位符无效，请使用 {{holiday}}、{{date}} 或 {{year}}"
+            ) from exc
+    return document
 
 
 def _validate_date(item, calendar):
@@ -146,19 +228,29 @@ class FestivalPageAPI:
             )
 
     def document(self):
+        """Return an isolated copy of the settings editable in the panel."""
         source = self.plugin._config_source
         config = source if source is not None else self.plugin._config
-        return deepcopy(
-            {key: config.get(key, []) for key in ("custom_holidays", "birthdays")}
-        )
+        document = {key: config[key] for key in SETTING_KEYS if key in config}
+        document["custom_holidays"] = config.get("custom_holidays", [])
+        document["birthdays"] = config.get("birthdays", [])
+        return deepcopy(document)
 
     async def settings(self):
-        """Return editable entries and the active delivery rules for the panel.
+        """Return the shared plugin settings and available selector values.
 
         Returns:
-            The current draft source, revision and read-only scheduling details.
+            The editable configuration, its revision and non-secret option IDs.
         """
         document = self.document()
+        context = self.plugin.context
+        personas = [p["name"] for p in context.persona_manager.personas_v3]
+        providers = []
+        for provider in context.get_all_providers():
+            try:
+                providers.append(provider.meta().id)
+            except (AttributeError, KeyError, ValueError):
+                logger.warning("Skipping a provider with unavailable metadata")
         return json_response(
             {
                 **document,
@@ -167,13 +259,30 @@ class FestivalPageAPI:
                 "trigger_time": self.plugin._trigger_time.strftime("%H:%M"),
                 "today": self.plugin._now().date().isoformat(),
                 "persona": self.plugin._persona_id,
+                "persona_id": self.plugin._persona_id,
+                "llm_provider_id": self.plugin._llm_provider_id or "",
                 "group_filter_mode": self.plugin._group_filter_mode,
+                "group_filter_list": self.plugin._group_filter_entries,
                 "holiday_repeat_mode": self.plugin._holiday_repeat_mode,
+                "max_generation_retries": self.plugin._max_retries,
+                "allow_manual_trigger": self.plugin._allow_manual_trigger,
+                "fallback_messages": self.plugin._fallback_messages,
+                "personas": list(dict.fromkeys(["default", *personas])),
+                "providers": providers,
+                "platforms": [
+                    p.meta().id for p in context.platform_manager.platform_insts
+                ],
+                "known_groups": list(self.plugin._delivery_targets),
                 "targets": self.plugin._get_unbound_targets(),
             }
         )
 
     async def save(self):
+        """Validate and persist one revision before applying it to the scheduler.
+
+        Returns:
+            The updated revision and active targets, or an error with no changes.
+        """
         try:
             body = await request.json(default=None)
             document = validate_document(body)
@@ -196,13 +305,25 @@ class FestivalPageAPI:
         except Exception:
             source.clear()
             source.update(previous)
-            logger.exception("保存节日页面配置失败")
+            logger.exception("Failed to save greeting settings")
             return error_response(
                 "保存失败，原配置已保留，请查看后台日志", status_code=500
             )
         self.plugin._config.update(document)
         self.plugin._calendar = calendar
-        return json_response({"saved": True, "revision": revision(document)})
+        if any(key in document for key in SETTING_KEYS):
+            previous_schedule = (self.plugin._timezone, self.plugin._trigger_time)
+            self.plugin._load_settings()
+            if previous_schedule != (self.plugin._timezone, self.plugin._trigger_time):
+                self.plugin._schedule_changed.set()
+        return json_response(
+            {
+                "saved": True,
+                "revision": revision(self.document()),
+                "today": self.plugin._now().date().isoformat(),
+                "targets": self.plugin._get_unbound_targets(),
+            }
+        )
 
     async def preview(self):
         """Preview the draft using the same delivery rules as the scheduler.
@@ -216,25 +337,33 @@ class FestivalPageAPI:
             if not isinstance(body, dict):
                 raise ValueError("预览请求必须是对象")
             document = validate_document(body.get("settings", self.document()))
-            start = date.fromisoformat(
-                body.get("start", self.plugin._now().date().isoformat())
-            )
+            if "start" in body:
+                start = date.fromisoformat(body["start"])
+            elif "timezone" in document:
+                start = datetime.now(ZoneInfo(document["timezone"])).date()
+            else:
+                start = self.plugin._now().date()
             days = body.get("days", 30)
             if type(days) is not int or not 1 <= days <= 366:
                 raise ValueError("预览范围为 1–366 天")
             calendar = HolidayCalendar.from_config(
                 document["custom_holidays"], document["birthdays"]
             )
-            default_targets = self.plugin._get_unbound_targets()
+            rules = {}
+            if "group_filter_mode" in document:
+                rules["mode"] = document["group_filter_mode"]
+            if "group_filter_list" in document:
+                rules["entries"] = document["group_filter_list"]
+            repeat_mode = document.get(
+                "holiday_repeat_mode", self.plugin._holiday_repeat_mode
+            )
+            default_targets = self.plugin._get_unbound_targets(**rules)
             rows = []
             for offset in range(days):
                 for occurrence in calendar.get_holidays_for(
                     start + timedelta(days=offset)
                 ):
-                    if (
-                        self.plugin._holiday_repeat_mode == "first-day"
-                        and not occurrence.is_first_day
-                    ):
+                    if repeat_mode == "first-day" and not occurrence.is_first_day:
                         continue
                     definition = occurrence.definition
                     group_context = None
@@ -242,7 +371,9 @@ class FestivalPageAPI:
                         targets = [definition.target_session]
                     else:
                         targets = (
-                            self.plugin._apply_group_filter([definition.target_session])
+                            self.plugin._apply_group_filter(
+                                [definition.target_session], **rules
+                            )
                             if definition.target_session
                             else default_targets
                         )

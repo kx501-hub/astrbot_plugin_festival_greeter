@@ -35,9 +35,12 @@ class FestivalGreetingPlugin(Star):
         self._config_source = config
         self._config = dict(config or {})
         self._stop_event: Optional[asyncio.Event] = None
+        self._schedule_changed = asyncio.Event()
         self._scheduler_task: Optional[asyncio.Task] = None
         self._prune_task: Optional[asyncio.Task] = None
+        self._delivery_targets: List[str] = []
         self._load_settings()
+        self._load_calendar()
         self._state_store = DeliveryStateStore(self._resolve_state_path())
         self._sync_delivery_targets()
         self._page_api = FestivalPageAPI(self)
@@ -49,14 +52,12 @@ class FestivalGreetingPlugin(Star):
         )
         try:
             self._timezone = ZoneInfo(tz_name)
-        except ZoneInfoNotFoundError:
+        except (ZoneInfoNotFoundError, ValueError):
             logger.warning("未找到时区 %s，回退至 %s", tz_name, DEFAULT_TIMEZONE)
             self._timezone = ZoneInfo(DEFAULT_TIMEZONE)
 
         trigger_raw = str(self._config.get("trigger_time", "08:00")).strip()
         self._trigger_time = self._parse_trigger_time(trigger_raw)
-
-        self._delivery_targets: List[str] = []
 
         configured_mode = self._config.get("group_filter_mode", "whitelist")
         mode = str(configured_mode).lower()
@@ -97,7 +98,13 @@ class FestivalGreetingPlugin(Star):
         self._allow_manual_trigger = bool(
             self._config.get("allow_manual_trigger", True)
         )
+        self._fallback_messages = [
+            str(item).strip()
+            for item in self._config.get("fallback_messages", [])
+            if str(item).strip()
+        ]
 
+    def _load_calendar(self) -> None:
         custom_defs = self._config.get("custom_holidays")
         if (
             isinstance(custom_defs, list)
@@ -148,11 +155,6 @@ class FestivalGreetingPlugin(Star):
         self._calendar = HolidayCalendar.from_config(
             custom_defs, self._config.get("birthdays")
         )
-        self._fallback_messages = [
-            str(item).strip()
-            for item in self._config.get("fallback_messages", [])
-            if str(item).strip()
-        ]
 
     def _sync_delivery_targets(self) -> None:
         if not hasattr(self, "_state_store") or self._state_store is None:
@@ -207,15 +209,19 @@ class FestivalGreetingPlugin(Star):
 
     async def _scheduler_loop(self) -> None:
         while self._stop_event and not self._stop_event.is_set():
+            self._schedule_changed.clear()
             now = self._now()
             next_run = self._next_trigger(now)
-            wait_seconds = max(0.0, (next_run - now).total_seconds())
+            wait_seconds = max(0.0, next_run.timestamp() - now.timestamp())
             logger.debug("距离下次节日检查还有 %.1f 秒", wait_seconds)
             try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=wait_seconds)
-                break
+                await asyncio.wait_for(
+                    self._schedule_changed.wait(), timeout=wait_seconds
+                )
+                continue
             except asyncio.TimeoutError:
-                pass
+                if self._schedule_changed.is_set() or self._stop_event.is_set():
+                    continue
             except asyncio.CancelledError:
                 return
             await self._handle_tick(next_run)
@@ -425,13 +431,19 @@ class FestivalGreetingPlugin(Star):
             return text
         return f"{DEFAULT_PLATFORM}:{DEFAULT_MESSAGE_TYPE}:{text}"
 
-    def _apply_group_filter(self, sessions: Sequence[str]) -> List[str]:
-        filter_set = {
-            self._normalize_filter_entry(item) for item in self._group_filter_entries
-        }
+    def _apply_group_filter(
+        self,
+        sessions: Sequence[str],
+        *,
+        mode: str | None = None,
+        entries: Sequence[str] | None = None,
+    ) -> List[str]:
+        if entries is None:
+            entries = self._group_filter_entries
+        filter_set = {self._normalize_filter_entry(item) for item in entries}
         filter_set.discard("")
         result: List[str] = []
-        if self._group_filter_mode == "whitelist":
+        if (mode or self._group_filter_mode) == "whitelist":
             for session in sessions:
                 gid = self._extract_group_id(session)
                 if session in filter_set or gid in filter_set:
@@ -444,17 +456,22 @@ class FestivalGreetingPlugin(Star):
                 result.append(session)
         return result
 
-    def _get_unbound_targets(self) -> List[str]:
+    def _get_unbound_targets(
+        self, *, mode: str | None = None, entries: Sequence[str] | None = None
+    ) -> List[str]:
         """Resolve targets for built-in and unbound custom holidays."""
-        if self._group_filter_mode == "whitelist":
+        if entries is None:
+            entries = self._group_filter_entries
+        if (mode or self._group_filter_mode) == "whitelist":
             candidates = [
                 session
-                for item in self._group_filter_entries
+                for item in entries
                 if (session := self._normalize_session(item))
             ]
         else:
             candidates = self._delivery_targets
-        return list(dict.fromkeys(self._apply_group_filter(candidates)))
+        targets = self._apply_group_filter(candidates, mode=mode, entries=entries)
+        return list(dict.fromkeys(targets))
 
     async def _refresh_known_groups(self) -> None:
         """Discover OneBot groups and retain groups observed on other platforms."""
