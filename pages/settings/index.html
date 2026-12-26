@@ -1,11 +1,198 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>节日与生日祝福</title><link rel="stylesheet" href="./style.css"><script type="module" src="./app.js"></script></head>
-<body><main>
-<header><div><div class="eyebrow">FESTIVAL GREETER</div><h1>节日祝福使</h1><p class="muted" id="summary">正在读取配置…</p></div><div class="actions"><button id="reload" disabled>重新载入</button><button class="primary" id="save" disabled>保存更改</button></div></header>
-<div id="status" class="status" role="status" aria-live="polite">正在连接 AstrBot…</div>
-<p class="muted">时区、发送时间、人格和群名单在插件基础配置中设置。这里的生日与节日保存后立即生效。</p>
-<section><div class="entry-head"><h2>生日祝福</h2><button id="add-birthday" disabled>＋ 添加生日</button></div><p class="muted">成员 ID 必填，称呼／备注可选。群聊需填写目标群，可选择是否 @ 成员并遵守群名单；私聊需填写平台实例 ID，且忽略 @ 配置。公历或农历按各条生日独立设置。</p><div id="birthdays"></div></section>
-<section><div class="entry-head"><h2>自定义节日</h2><button id="add-holiday" disabled>＋ 添加节日</button></div><p class="muted">每条节日可设置公历开始日期、持续天数和目标群。目标群留空时使用白名单目标，或黑名单模式下可发现的全部群。同名节日覆盖内置定义。</p><div id="holidays"></div></section>
-<section><h2>日期安排与提示词预览</h2><p class="muted">按当前草稿、群名单和推送策略计算。这里只展示安排与输入提示词，不调用模型、不发送消息；实际发送还会检查去重记录。</p><div class="toolbar"><label>起始公历日期<input id="start" type="date"></label><label>预览天数<select id="days"><option value="30">30 天</option><option value="90">90 天</option><option value="366">366 天</option></select></label><button id="preview" disabled>预览当前草稿</button></div><div id="preview-result"></div></section>
-<section><div class="entry-head"><h2>最近发送记录</h2><button id="history-refresh" disabled>刷新记录</button></div><p class="muted">最多展示 200 条已记录的成功发送。旧记录只有群、内部标识和时间，不包含祝福正文。</p><div id="history"></div></section>
-</main></body></html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>祝福管理</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-mail" viewBox="0 0 24 24">
+      <rect x="2" y="5" width="20" height="15" rx="3"/>
+      <path d="m3 7 9 7 9-7M3 18l6-6m6 0 6 6"/>
+      <path d="M12 16s-4-2.4-4-5a2.2 2.2 0 0 1 4-1.3 2.2 2.2 0 0 1 4 1.3c0 2.6-4 5-4 5Z" fill="currentColor" stroke="none"/>
+    </symbol>
+    <symbol id="i-reload" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.6 7.4M3 4v7h7"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="i-cake" viewBox="0 0 24 24"><path d="M2 21h20M4 21v-9a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9M4 15q2 3 4 0 2 3 4 0 2 3 4 0 2 3 4 0M7 10V6m5 4V6m5 4V6M7 3v-.5M12 3v-.5M17 3v-.5"/></symbol>
+    <symbol id="i-gift" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="5" rx="1"/><path d="M4 12v9h16v-9M12 7v14m0-14c-5 0-7-1-7-3.1C5 1 10 1 12 7c2-6 7-6 7-3.1C19 6 17 7 12 7Z"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-13 5 3 3 5-5"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.5 7M3 5v6h6m3-4v5l3 2"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 7 0 0 1 16 0"/></symbol>
+    <symbol id="i-group" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20a7 6 0 1 1 14 0M16 5a3.5 3.5 0 0 1 0 6.8M22 20a6 6 0 0 0-4-5.6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  </svg>
+
+  <main>
+    <header class="top">
+      <h1><span class="brand"><svg class="icon" aria-hidden="true"><use href="#i-mail"/></svg></span>祝福管理</h1>
+      <div class="actions">
+        <span id="dirty" hidden>未保存</span>
+        <button id="reload" class="secondary" aria-label="重新载入" title="重新载入" disabled>
+          <svg class="icon" aria-hidden="true"><use href="#i-reload"/></svg><span>重新载入</span>
+        </button>
+        <button id="save" class="primary" aria-live="polite" disabled>
+          <svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>保存更改</span>
+        </button>
+      </div>
+    </header>
+    <div id="status" role="status" aria-live="polite">正在读取配置…</div>
+
+    <div id="workspace" hidden>
+      <section class="schedule" aria-label="定时发送设置">
+        <div class="schedule-body">
+          <div class="schedule-title">
+            <h2>每日 <time id="trigger"></time> 发送祝福</h2>
+            <button id="rules" class="text-button" aria-haspopup="dialog">查看规则 <svg class="icon right" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+          </div>
+          <div class="facts">
+            <span><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span id="timezone"></span></span>
+            <span><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg><span id="persona"></span></span>
+            <span><svg class="icon" aria-hidden="true"><use href="#i-group"/></svg><span id="groups"></span></span>
+          </div>
+        </div>
+        <img src="./letter.svg" alt="" width="290" height="118">
+      </section>
+      <div id="no-groups" class="notice" hidden></div>
+
+      <nav class="tabs" aria-label="管理内容">
+        <button data-view="birthdays" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-cake"/></svg>生日<span id="birthday-count" class="count"></span></button>
+        <button data-view="custom_holidays"><svg class="icon" aria-hidden="true"><use href="#i-gift"/></svg>自定义节日<span id="holiday-count" class="count"></span></button>
+        <button data-view="preview"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>发送预览</button>
+        <button data-view="history"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>发送记录</button>
+      </nav>
+
+      <section id="entries" class="panel" aria-label="编辑祝福">
+        <div class="toolbar">
+          <label class="search">
+            <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+            <input id="search" type="search" autocomplete="off">
+          </label>
+          <button id="add" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>添加生日</span></button>
+        </div>
+        <div id="columns" class="row columns" aria-hidden="true"><span></span><span>日期</span><span>发送目标</span></div>
+        <div id="list"></div>
+      </section>
+
+      <section id="preview" class="panel" aria-label="发送预览" hidden>
+        <form id="preview-form" class="toolbar">
+          <label>起始日期<input id="start" type="date" required></label>
+          <label>预览范围
+            <select id="days">
+              <option value="30">30 天</option>
+              <option value="90">90 天</option>
+              <option value="366">366 天</option>
+            </select>
+          </label>
+          <button class="primary" type="submit">生成预览</button>
+        </form>
+        <p class="caption" id="preview-hint"></p>
+        <div id="preview-result"></div>
+      </section>
+
+      <section id="history" class="panel" aria-label="发送记录" hidden>
+        <div class="toolbar">
+          <h2>最近发送</h2>
+          <button id="history-refresh" class="secondary">
+            <svg class="icon" aria-hidden="true"><use href="#i-reload"/></svg>刷新记录
+          </button>
+        </div>
+        <p class="caption">显示最近 200 条成功记录。名称按当前配置匹配，时间按插件时区显示。</p>
+        <div id="history-result"></div>
+      </section>
+    </div>
+  </main>
+
+  <datalist id="sessions"></datalist>
+  <datalist id="platforms"></datalist>
+
+  <template id="editor">
+    <form class="editor" autocomplete="off" novalidate>
+      <div data-for="birthday" class="fields">
+        <label>发送方式
+          <select name="delivery_type">
+            <option value="group">群聊</option><option value="private">私聊</option>
+          </select>
+        </label>
+        <label data-for="private">平台实例 ID
+          <input name="platform_id" list="platforms" placeholder="选择或填写平台实例" required>
+          <small>填写 /sid 返回的会话 ID 中第一个冒号前的部分。</small>
+        </label>
+        <label data-for="group">目标群会话 ID
+          <input name="target_session" list="sessions" placeholder="选择群或粘贴完整会话 ID" required>
+          <small>在目标群发送 /sid 可查看。定时发送受群名单限制。</small>
+        </label>
+        <label>成员 ID
+          <input name="member_id" required placeholder="QQ 号或平台用户 ID">
+        </label>
+        <label>称呼／备注<span class="optional">选填</span>
+          <input name="recipient" placeholder="作为附加信息交给人格">
+        </label>
+        <label data-for="group" class="check full">
+          <input type="checkbox" name="mention_member">在群里 @ 寿星
+        </label>
+      </div>
+      <div data-for="holiday" class="fields">
+        <label>节日名称
+          <input name="name" required placeholder="如周年纪念日">
+          <small>与内置节日同名时，以这里的设置为准。</small>
+        </label>
+        <label>目标群会话 ID<span class="optional">选填</span>
+          <input name="target_session" list="sessions" placeholder="留空按群名单发送">
+          <small>指定一个群后，仅向该群发送，仍受群名单限制。</small>
+        </label>
+      </div>
+      <div class="date-fields">
+        <label data-for="birthday">生日历法
+          <select name="calendar">
+            <option value="solar">公历</option><option value="lunar">农历</option>
+          </select>
+        </label>
+        <label><span data-month>月份</span><select name="month" required></select></label>
+        <label><span data-day>日期</span><select name="day" required></select></label>
+        <label data-for="holiday">持续天数
+          <input name="length_days" type="number" min="1" max="366" required>
+        </label>
+      </div>
+      <label data-for="lunar" class="check">
+        <input type="checkbox" name="leap_month">仅在对应的农历闰月发送
+      </label>
+      <p class="date-note" hidden></p>
+      <div class="fields">
+        <label data-for="holiday" class="full">别名<span class="optional">选填</span>
+          <input name="aliases" placeholder="多个别名用逗号分隔">
+        </label>
+        <label class="full"><span data-info>附加信息</span><span class="optional">选填</span>
+          <textarea rows="2"></textarea>
+        </label>
+      </div>
+      <div class="editor-footer">
+        <button type="button" class="text-button danger" data-delete>
+          <svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>删除
+        </button>
+        <button type="submit" class="secondary">收起</button>
+      </div>
+    </form>
+  </template>
+
+  <dialog id="dialog" aria-labelledby="dialog-title" aria-describedby="dialog-description">
+    <div class="dialog-heading">
+      <h2 id="dialog-title"></h2>
+      <button id="close-dialog" class="icon-button" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <p id="dialog-description"></p>
+    <div id="rule-details"></div>
+    <div class="actions">
+      <button id="cancel" class="secondary" autofocus>取消</button>
+      <button id="confirm" class="primary"></button>
+    </div>
+  </dialog>
+</body>
+</html>
