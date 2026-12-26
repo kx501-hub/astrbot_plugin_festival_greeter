@@ -3,13 +3,13 @@
     "type": "string",
     "description": "时区",
     "default": "Asia/Shanghai",
-    "hint": "用于判断节日、生日日期和每日发送时间，例如 Asia/Shanghai。"
+    "hint": "祝福日期和每日发送时间都按此时区计算。"
   },
   "trigger_time": {
     "type": "string",
     "description": "每日发送时间",
     "default": "08:00",
-    "hint": "每天在此时间检查当天的节日和生日，并发送祝福。使用 24 小时制 HH:MM，例如 08:00。"
+    "hint": "使用 24 小时制，例如 08:00。"
   },
   "group_filter_mode": {
     "type": "string",
@@ -19,7 +19,8 @@
       "whitelist",
       "blacklist"
     ],
-    "hint": "whitelist：名单本身就是发送目标；blacklist：向机器人可发现的全部群发送，但排除名单内的群。管理员调试指令不受此限制。"
+    "labels": ["白名单", "黑名单"],
+    "hint": "白名单只发给名单内的群。黑名单发给机器人能发现的其他群。私聊生日和管理员指令不受限制。"
   },
   "group_filter_list": {
     "type": "list",
@@ -27,28 +28,40 @@
     "items": {
       "type": "string"
     },
-    "hint": "白名单模式下，每项就是一个发送目标；黑名单模式下，每项是禁止发送的群。推荐填写完整群会话 ID，例如 bot:GroupMessage:123456；只填群号时按 aiocqhttp 群处理。"
+    "hint": "每项填一个群会话 ID，可在群里用 /sid 查看。只填群号时默认使用 aiocqhttp。白名单留空时不会定时向群里发送祝福。"
   },
   "llm_provider_id": {
     "type": "string",
     "description": "祝福生成模型",
-    "hint": "填写 AstrBot 中的模型提供商 ID；留空使用目标会话的默认模型。节日和生日共用此设置。"
+    "_special": "select_provider",
+    "default": "",
+    "hint": "留空时使用目标会话的默认模型。"
   },
   "persona_id": {
     "type": "string",
     "description": "祝福人格",
-    "hint": "从 AstrBot 已配置的人格中选择。所有节日和生日祝福均使用此人格，传入祝福类型、对象和附加信息。",
+    "hint": "节日和生日祝福共用所选人格。",
     "default": "default",
     "_special": "select_persona"
+  },
+  "holiday_repeat_mode": {
+    "type": "string",
+    "description": "多日节日推送策略",
+    "default": "first-day",
+    "options": ["first-day", "every-day"],
+    "labels": ["仅首日发送", "节日期间每天发送"],
+    "hint": "适用于持续多天的内置节日和自定义节日。"
   },
   "custom_holidays": {
     "type": "template_list",
     "description": "自定义节日",
-    "hint": "一条配置对应一个节日。可设置开始日期、持续天数和目标群；目标群留空时使用当前名单模式计算出的群。",
+    "hint": "每个节日添加一条。同名设置会替换内置节日。也可以在「祝福管理」中编辑和预览。",
     "default": [],
     "templates": {
       "holiday": {
         "name": "自定义节日",
+        "display_item": "name",
+        "hide_hint_in_list": true,
         "hint": "配置每年重复的公历节日或纪念日。",
         "items": {
           "name": {
@@ -59,7 +72,7 @@
           "target_session": {
             "type": "string",
             "description": "目标群会话 ID",
-            "hint": "可选。填写完整统一会话 ID，例如 bot_instance:GroupMessage:123456。留空时使用白名单目标或黑名单模式下发现的群。",
+            "hint": "留空时按群名单发送。只发到一个群时，填写该群的完整会话 ID，仍受群名单限制。",
             "default": ""
           },
           "month": {
@@ -70,14 +83,14 @@
           },
           "day": {
             "type": "int",
-            "description": "开始日期",
-            "hint": "公历日期，需与月份组成有效日期。",
+            "description": "开始日",
+            "hint": "填写当月的几号。",
             "default": 1
           },
           "length_days": {
             "type": "int",
             "description": "持续天数",
-            "hint": "1 表示仅开始当天；大于 1 表示从开始日期起连续多日，支持跨年。是否每天发送由“多日节日推送策略”控制。",
+            "hint": "包含开始当天，可跨年，范围为 1–366 天。发送频率取决于多日节日推送策略。",
             "default": 1
           },
           "aliases": {
@@ -102,11 +115,13 @@
   "birthdays": {
     "type": "template_list",
     "description": "生日祝福",
-    "hint": "添加生日条目，成员 ID 必填；称呼／备注可选。每条可选择群聊或私聊，并分别设置公历或农历日期和附加信息。也可在插件 Pages → 祝福管理中编辑。",
+    "hint": "每位寿星添加一条。也可以在「祝福管理」中编辑和预览。",
     "default": [],
     "templates": {
       "birthday": {
         "name": "生日祝福",
+        "display_item": "member_id",
+        "hide_hint_in_list": true,
         "items": {
           "delivery_type": {
             "type": "string",
@@ -115,19 +130,22 @@
               "group",
               "private"
             ],
+            "labels": ["群聊", "私聊"],
             "default": "group",
-            "hint": "group 发送到指定群，private 私聊成员。私聊时忽略 @ 寿星开关。"
+            "hint": "群聊受群名单限制。私聊直接发给寿星，忽略 @ 设置。"
           },
           "target_session": {
             "type": "string",
             "description": "目标群会话 ID",
-            "hint": "群聊时必填。填写完整统一会话 ID，例如 bot_instance:GroupMessage:123456；bot_instance 必须是实际平台实例 ID。",
+            "condition": {"delivery_type": "group"},
+            "hint": "群聊必填。在目标群里发送 /sid，复制完整会话 ID。",
             "default": ""
           },
           "platform_id": {
             "type": "string",
             "description": "平台实例 ID",
-            "hint": "私聊时必填，只填写统一会话 ID 第一段，例如 bot_instance。插件会使用成员 ID 组成私聊目标。",
+            "condition": {"delivery_type": "private"},
+            "hint": "私聊必填。填写 /sid 返回的会话 ID 中第一个冒号前的部分。",
             "default": ""
           },
           "member_id": {
@@ -145,7 +163,8 @@
           "mention_member": {
             "type": "bool",
             "description": "@ 寿星",
-            "hint": "仅群聊生效。开启后，在生日祝福正文前 @ 成员 ID 对应的成员。生日祝福不会 @ 全体成员。",
+            "condition": {"delivery_type": "group"},
+            "hint": "仅在群里 @ 上面填写的成员。",
             "default": false
           },
           "calendar": {
@@ -155,8 +174,9 @@
               "solar",
               "lunar"
             ],
+            "labels": ["公历", "农历"],
             "default": "solar",
-            "hint": "solar 表示公历，lunar 表示农历。下方月份和日期按所选历法填写。"
+            "hint": "下方月、日按所选历法填写。"
           },
           "month": {
             "type": "int",
@@ -173,7 +193,8 @@
           "leap_month": {
             "type": "bool",
             "description": "农历闰月生日",
-            "hint": "仅农历生效；开启后仅在对应闰月发送，没有该闰月的年份不发送。",
+            "condition": {"calendar": "lunar"},
+            "hint": "开启后只在对应的闰月发送。没有该闰月的年份会跳过。",
             "default": false
           },
           "extra_info": {
@@ -205,16 +226,6 @@
     "type": "bool",
     "description": "允许手动发送",
     "default": true,
-    "hint": "允许管理员使用 /festival-send 发送当前或指定会话当天的祝福，不受群名单限制。此开关不影响 /festival-debug。"
-  },
-  "holiday_repeat_mode": {
-    "type": "string",
-    "description": "多日节日推送策略",
-    "default": "first-day",
-    "options": [
-      "first-day",
-      "every-day"
-    ],
-    "hint": "用于定时推送：first-day 仅节日首日发送，every-day 在节日持续期间每天发送。生日仅在配置日期当天发送。"
+    "hint": "管理员可用 /festival-send 向当前或指定会话发送当天的祝福。此开关不影响 /festival-debug。"
   }
 }

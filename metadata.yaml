@@ -1,6 +1,11 @@
 name: astrbot_plugin_festival_greeter
 display_name: 节日与生日祝福
-desc: 使用指定的 AstrBot 人格生成群聊祝福，支持节日推送及按公历或农历配置生日。
+desc: 用指定的 AstrBot 人格定时发送节日和生日祝福，支持公历、农历和生日私聊。
 version: v0.2.3
 author: Kx501
 repo: https://github.com/kx501-hub/astrbot_plugin_festival_greeter
+views:
+  - name: settings
+    target: plugin_page
+    title: 祝福管理
+    description: 编辑生日和自定义节日，预览发送安排，查看发送记录。
