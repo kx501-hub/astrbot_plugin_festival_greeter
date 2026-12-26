@@ -153,6 +153,11 @@ class FestivalPageAPI:
         )
 
     async def settings(self):
+        """Return editable entries and the active delivery rules for the panel.
+
+        Returns:
+            The current draft source, revision and read-only scheduling details.
+        """
         document = self.document()
         return json_response(
             {
@@ -162,6 +167,8 @@ class FestivalPageAPI:
                 "trigger_time": self.plugin._trigger_time.strftime("%H:%M"),
                 "today": self.plugin._now().date().isoformat(),
                 "persona": self.plugin._persona_id,
+                "group_filter_mode": self.plugin._group_filter_mode,
+                "holiday_repeat_mode": self.plugin._holiday_repeat_mode,
                 "targets": self.plugin._get_unbound_targets(),
             }
         )
@@ -198,6 +205,12 @@ class FestivalPageAPI:
         return json_response({"saved": True, "revision": revision(document)})
 
     async def preview(self):
+        """Preview the draft using the same delivery rules as the scheduler.
+
+        Returns:
+            A bounded list of occurrences, targets and sample prompts, or an
+            error response if the draft or date range is invalid.
+        """
         try:
             body = await request.json(default=None)
             if not isinstance(body, dict):
@@ -212,6 +225,7 @@ class FestivalPageAPI:
             calendar = HolidayCalendar.from_config(
                 document["custom_holidays"], document["birthdays"]
             )
+            default_targets = self.plugin._get_unbound_targets()
             rows = []
             for offset in range(days):
                 for occurrence in calendar.get_holidays_for(
@@ -223,21 +237,26 @@ class FestivalPageAPI:
                     ):
                         continue
                     definition = occurrence.definition
+                    group_context = None
                     if definition.delivery_type == "private":
                         targets = [definition.target_session]
                     else:
-                        targets = self.plugin._apply_group_filter(
-                            [definition.target_session]
+                        targets = (
+                            self.plugin._apply_group_filter([definition.target_session])
                             if definition.target_session
-                            else self.plugin._get_unbound_targets()
+                            else default_targets
                         )
+                        if targets:
+                            group_id = self.plugin._extract_group_id(targets[0])
+                            group_context = f"目标群 ID: {group_id}"
                     rows.append(
                         {
                             **occurrence.to_payload(),
                             "type": definition.greeting_type,
                             "recipient": definition.recipient,
                             "targets": targets,
-                            "prompt": build_prompt(occurrence),
+                            "target_session": definition.target_session,
+                            "prompt": build_prompt(occurrence, group_context),
                         }
                     )
                     if len(rows) >= 2000:
@@ -247,4 +266,21 @@ class FestivalPageAPI:
             return error_response(str(exc), status_code=400)
 
     async def history(self):
-        return json_response(await self.plugin._state_store.recent_deliveries())
+        """Resolve record labels without modifying the stored delivery history.
+
+        Returns:
+            Recent deliveries with names from matching calendar entries. Old
+            records without a match retain their original target and key.
+        """
+        records = await self.plugin._state_store.recent_deliveries()
+        definitions = {item.slug: item for item in self.plugin._calendar.list_all()}
+        for record in records:
+            # Keys end with a hyphen and an ISO date. The slug can contain hyphens.
+            definition = definitions.get(record["key"][:-11])
+            if definition:
+                record["name"] = definition.name
+                record["delivery_type"] = definition.delivery_type
+            record["type"] = (
+                "生日" if record["key"].startswith("birthday-") else "节日"
+            )
+        return json_response(records)
